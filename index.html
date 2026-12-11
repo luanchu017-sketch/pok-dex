@@ -1,0 +1,406 @@
+async function loadEvolution(id){
+ try{
+  const sp=await(await fetch(API+"/pokemon-species/"+id)).json();
+  const chain=await(await fetch(sp.evolution_chain.url)).json();
+  let names=[];
+  function walk(n){
+   names.push(n.species.name);
+   n.evolves_to.forEach(walk);
+  }
+  walk(chain.chain);
+  $("evolutions").innerHTML=names.map(n=>`<span class="tag">${n}</span>`).join(" → ");
+ }catch(e){$("evolutions").textContent="Evoluções indisponíveis."}
+}
+
+async function loadForms(id){
+ const area=$("forms");
+ area.textContent="Procurando formas especiais...";
+ const base=pokemon[id-1].name;
+ try{
+  const data=await(await fetch(API+"/pokemon?limit=2000")).json();
+  let names=data.results.map(x=>x.name).filter(n=>
+   n.startsWith(base+"-mega")||
+   n===base+"-gmax"||
+   (base==="terapagos"&&n.startsWith("terapagos-"))
+  );
+  if(!names.length){
+   area.innerHTML="<p>Nenhuma forma especial encontrada para este Pokémon.</p>";
+   return;
+  }
+  area.innerHTML="";
+  for(const name of names){
+   try{
+    const f=await(await fetch(API+"/pokemon/"+name)).json();
+    const normal=f.sprites.other?.["official-artwork"]?.front_default||f.sprites.front_default;
+    const shiny=f.sprites.other?.["official-artwork"]?.front_shiny||f.sprites.front_shiny;
+    const box=document.createElement("div");
+    box.className="card";
+    box.innerHTML=`<strong>${name}</strong><img src="${normal||""}">
+    <div class="actions"><button>Normal</button><button>Shiny</button></div>`;
+    const img=box.querySelector("img");
+    const buttons=box.querySelectorAll("button");
+    buttons[0].onclick=()=>{img.src=normal||"";sound(650)};
+    buttons[1].onclick=()=>{
+     if(shiny){img.src=shiny;sound(950)}
+     else toast("Imagem Shiny não disponível na API.");
+    };
+    area.appendChild(box);
+   }catch(e){}
+  }
+ }catch(e){area.textContent="Erro ao carregar formas."}
+}
+
+function addTeam(id){
+ if(team.includes(id))return toast("Já está na equipe!");
+ if(team.length>=6)return toast("Sua equipe já tem seis Pokémon!");
+ team.push(id);save();renderTeam();toast("Pokémon adicionado!");
+}
+function removeTeam(id){
+ team=team.filter(x=>x!==id);save();renderTeam();
+}
+function renderTeam(){
+ $("teamCount").textContent=team.length+" / 6 Pokémon";
+ $("teamGrid").innerHTML=team.map(id=>{
+ const p=pokemon[id-1];
+ return `<div class="card"><img src="${sprite(id)}"><b>${p.name}</b>
+ <button onclick="removeTeam(${id})">Remover</button></div>`;
+ }).join("")||"<p>Sua equipe está vazia.</p>";
+}
+function renderStorage(){
+ $("storageGrid").innerHTML=caught.map(id=>{
+ const p=pokemon[id-1];
+ return `<div class="card"><img src="${sprite(id)}"><b>${p.name}</b></div>`;
+ }).join("")||"<p>Nenhum Pokémon capturado.</p>";
+}
+function renderFavorites(){
+ $("favoriteGrid").innerHTML=favorites.map(id=>{
+ const p=pokemon[id-1];
+ return `<div class="card" onclick="openDetail(${id})"><img src="${sprite(id)}"><b>${p.name}</b></div>`;
+ }).join("")||"<p>Nenhum favorito.</p>";
+}
+function saveProfile(){
+ localStorage.setItem("trainerName",$("trainerName").value);
+}
+function renderProfile(){
+ $("trainerName").value=localStorage.getItem("trainerName")||"Treinador";
+ $("caughtCount").textContent=caught.length;
+ $("seenCount").textContent=seen.length;
+ $("wins").textContent=wins;
+ $("shinyCount").textContent=shinyList.length;
+ $("progressText").textContent=caught.length+" / 1025";
+ $("progressBar").style.width=(caught.length/1025*100)+"%";
+ $("medals").textContent=
+ (wins>=1?"🏅 Primeira vitória ":"")+
+ (caught.length>=10?"🏅 Colecionador ":"")+
+ (caught.length>=100?"🏆 Mestre da Pokédex ":"")+
+ (shinyList.length>=1?"✨ Caçador Shiny":"");
+}
+async function comparePokemon(){
+ const a=Number($("compareA").value),b=Number($("compareB").value);
+ if(!a||!b||a>1025||b>1025)return toast("Números inválidos!");
+ const [x,y]=await Promise.all([loadPokemon(a),loadPokemon(b)]);
+ $("compareResult").innerHTML=`<div class="stats">
+ <div class="stat"><img width="100%" src="${sprite(a)}"><h3>${x.name}</h3>
+ ${x.stats.map(s=>s.stat.name+": "+s.base_stat).join("<br>")}</div>
+ <div class="stat"><img width="100%" src="${sprite(b)}"><h3>${y.name}</h3>
+ ${y.stats.map(s=>s.stat.name+": "+s.base_stat).join("<br>")}</div>
+ </div>`;
+}
+async function calculateWeakness(){
+ const id=Number($("weakInput").value);
+ if(!id||id>1025)return toast("Número inválido!");
+ const p=await loadPokemon(id),result={};
+ Object.keys(relations).forEach(attack=>{
+  let mult=1;
+  p.types.forEach(def=>{
+   const r=relations[attack];
+   if(r.weak.includes(def))mult*=2;
+   if(r.resist.includes(def))mult*=.5;
+   if(r.immune.includes(def))mult=0;
+  });
+  result[attack]=mult;
+ });
+ $("weakResult").innerHTML="<h3>"+p.name+"</h3>"+
+ Object.entries(result).filter(x=>x[1]!==1).map(([t,m])=>
+ `<span class="tag">${typeNames[t]}: ${m===0?"Imune":m+"x"}</span>`
+ ).join("");
+}
+
+/* SISTEMA DE BATALHA */
+function renderTrainers(){
+ $("trainerChoices").innerHTML=trainers.map((t,i)=>`
+ <div class="card">
+ <img src="${sprite(t.id)}">
+ <strong>${t.name}</strong>
+ <small>Equipe de seis Pokémon</small>
+ <button class="primary" onclick="startBattle(${i})">Desafiar</button>
+ </div>`).join("");
+}
+async function startBattle(index){
+ if(!team.length)return toast("Escolha Pokémon para sua equipe primeiro!");
+ const t=trainers[index];
+ const [p,e]=await Promise.all([loadPokemon(team[0]),loadPokemon(t.team[0])]);
+ battle={
+  trainer:t,playerTeam:[...team],enemyTeam:[...t.team],
+  pi:0,ei:0,pData:p,eData:e,
+  pMax:p.stats[0].base_stat*2,eMax:e.stats[0].base_stat*2,
+  pHP:p.stats[0].base_stat*2,eHP:e.stats[0].base_stat*2,
+  transformed:false,transformType:null,turn:"player"
+ };
+ $("battleArea").classList.remove("hidden");
+ $("battleLog").textContent="A batalha começou contra "+t.name+"!";
+ $("mainCommands").classList.remove("hidden");
+ $("battleSubmenu").classList.add("hidden");
+ await updateBattle();
+ startClock();
+}
+function startClock(){
+ clearInterval(clock);
+ clock=setInterval(()=>{
+  if(!battle)return;
+  if(battle.turn==="enemy"&&!busy)enemyAction();
+ },1300);
+}
+function updateBattle(){
+ if(!battle)return;
+ const b=battle;
+ $("playerName").textContent=b.pData.name;
+ $("enemyName").textContent=b.trainer.name+" • "+b.eData.name;
+ $("playerImg").src=sprite(b.playerTeam[b.pi],false);
+ $("enemyImg").src=sprite(b.enemyTeam[b.ei],false);
+ $("playerHP").style.width=Math.max(0,b.pHP/b.pMax*100)+"%";
+ $("enemyHP").style.width=Math.max(0,b.eHP/b.eMax*100)+"%";
+ $("playerHPText").textContent=Math.max(0,b.pHP)+" / "+b.pMax+" HP";
+ $("enemyHPText").textContent=Math.max(0,b.eHP)+" / "+b.eMax+" HP";
+ $("battleTurn").textContent=b.turn==="player"?"Sua vez":"Vez do adversário";
+ renderTransformButtons();
+}
+function openBattleMenu(type){
+ if(!battle||busy)return;
+ $("mainCommands").classList.add("hidden");
+ const sub=$("battleSubmenu");
+ sub.classList.remove("hidden");
+ if(type==="moves"){
+  sub.innerHTML="<h3>Escolha seu golpe</h3><div class='moveGrid' id='battleMoves'></div><button onclick='closeBattleMenu()'>Voltar</button>";
+  const moves=battle.pData.moves.slice(0,4);
+  moves.forEach(async m=>{
+   const data=await(await fetch(m.move.url)).json();
+   const btn=document.createElement("button");
+   btn.className="moveButton";
+   btn.innerHTML=`${m.move.name}<small>${typeNames[data.type.name]||data.type.name} • Poder ${data.power||"—"}</small>`;
+   btn.onclick=()=>useMove(m.move.url);
+   $("battleMoves").appendChild(btn);
+  });
+ }
+ if(type==="pokemon"){
+  sub.innerHTML="<h3>Escolha um Pokémon</h3><div class='grid'>"+
+  battle.playerTeam.map((id,i)=>`
+   <div class="card"><img src="${sprite(id)}"><b>${pokemon[id-1].name}</b>
+   <button onclick="switchBattlePokemon(${i})" ${i===battle.pi?"disabled":""}>Trocar</button></div>`
+  ).join("")+"</div><button onclick='closeBattleMenu()'>Voltar</button>";
+ }
+ if(type==="bag"){
+  sub.innerHTML=`<h3>Mochila</h3>
+  <div class="actions">
+  <button onclick="usePotion()">🧪 Poção (+50 HP)</button>
+  <button onclick="useSuperPotion()">💊 Superpoção (+100 HP)</button>
+  </div><p>Itens disponíveis: 3 poções e 2 superpoções por batalha.</p>
+  <button onclick="closeBattleMenu()">Voltar</button>`;
+ }
+}
+function closeBattleMenu(){
+ $("battleSubmenu").classList.add("hidden");
+ $("mainCommands").classList.remove("hidden");
+}
+async function useMove(url){
+ if(!battle||busy||battle.turn!=="player")return;
+ busy=true;
+ try{
+  const m=await(await fetch(url)).json();
+  const power=m.power||35;
+  const mult=typeMultiplier(m.type.name,battle.eData.types);
+  const stab=battle.pData.types.includes(m.type.name)?1.5:1;
+  const damage=Math.max(1,Math.floor((power/5+10)*stab*mult));
+  battle.eHP-=damage;
+  log(m.name+" causou "+damage+" de dano!");
+  sound(550);
+  $("enemyImg").classList.add("flash");
+  setTimeout(()=>$("enemyImg").classList.remove("flash"),500);
+  if(battle.eHP<=0)await nextEnemy();
+  else{
+   battle.turn="enemy";
+   updateBattle();
+  }
+ }catch(e){log("Erro ao usar golpe.");}
+ busy=false;
+ updateBattle();
+}
+function typeMultiplier(attack,defenders){
+ let m=1;
+ defenders.forEach(d=>{
+  const r=relations[attack];if(!r)return;
+  if(r.weak.includes(d))m*=2;
+  if(r.resist.includes(d))m*=.5;
+  if(r.immune.includes(d))m=0;
+ });
+ return m;
+}
+async function enemyAction(){
+ if(!battle||busy||battle.turn!=="enemy")return;
+ busy=true;
+ const b=battle;
+ const moves=b.eData.moves;
+ const choice=moves[Math.floor(Math.random()*Math.min(4,moves.length))];
+ let power=40,type=b.eData.types[0]||"normal";
+ try{
+  const m=await(await fetch(choice.move.url)).json();
+  power=m.power||40;type=m.type.name;
+ }catch(e){}
+ const mult=typeMultiplier(type,b.pData.types);
+ const stab=b.eData.types.includes(type)?1.5:1;
+ const damage=Math.max(1,Math.floor((power/5+8)*stab*mult));
+ b.pHP-=damage;
+ log(b.eData.name+" usou "+choice.move.name+"! Você recebeu "+damage+" de dano.");
+ sound(300);
+ if(b.pHP<=0)await nextPlayer();
+ else b.turn="player";
+ busy=false;
+ updateBattle();
+}
+async function nextEnemy(){
+ const b=battle;
+ log("Você derrotou "+b.eData.name+"!");
+ b.ei++;
+ if(b.ei>=b.enemyTeam.length){finishBattle(true);return}
+ b.eData=await loadPokemon(b.enemyTeam[b.ei]);
+ b.eMax=b.eData.stats[0].base_stat*2;
+ b.eHP=b.eMax;
+ log(b.trainer.name+" enviou "+b.eData.name+"!");
+}
+async function nextPlayer(){
+ const b=battle;
+ log("Seu Pokémon foi derrotado!");
+ const next=b.playerTeam.findIndex((id,i)=>i!==b.pi);
+ if(next<0){finishBattle(false);return}
+ b.pi=next;
+ b.pData=await loadPokemon(b.playerTeam[next]);
+ b.pMax=b.pData.stats[0].base_stat*2;
+ b.pHP=b.pMax;
+ log("Você enviou "+b.pData.name+"!");
+}
+async function switchBattlePokemon(i){
+ if(!battle||i===battle.pi)return;
+ battle.pi=i;
+ battle.pData=await loadPokemon(battle.playerTeam[i]);
+ battle.pMax=battle.pData.stats[0].base_stat*2;
+ battle.pHP=battle.pMax;
+ battle.turn="enemy";
+ closeBattleMenu();
+ updateBattle();
+ log("Você trocou para "+battle.pData.name+"!");
+}
+function usePotion(){
+ if(!battle||busy)return;
+ if(!battle.potions)battle.potions=3;
+ if(battle.potions<=0)return toast("Você acabou suas poções!");
+ battle.potions--;
+ battle.pHP=Math.min(battle.pMax,battle.pHP+50);
+ log("Você usou uma Poção!");
+ closeBattleMenu();battle.turn="enemy";updateBattle();
+}
+function useSuperPotion(){
+ if(!battle||busy)return;
+ if(!battle.superPotions)battle.superPotions=2;
+ if(battle.superPotions<=0)return toast("Você acabou suas superpoções!");
+ battle.superPotions--;
+ battle.pHP=Math.min(battle.pMax,battle.pHP+100);
+ log("Você usou uma Superpoção!");
+ closeBattleMenu();battle.turn="enemy";updateBattle();
+}
+function renderTransformButtons(){
+ if(!battle)return;
+ const b=battle,p=b.pData;
+ const name=p.name;
+ const isMega=["venusaur","charizard","blastoise","beedrill","pidgeot",
+ "alakazam","slowbro","gengar","kangaskhan","pinsir","gyarados","aerodactyl",
+ "mewtwo","ampharos","steelix","scizor","heracross","houndoom","tyranitar",
+ "sceptile","blaziken","swampert","gardevoir","sableye","mawile","aggron",
+ "medicham","manectric","sharpedo","camerupt","altaria","banette","absol",
+ "latias","latios","garchomp","lucario","abomasnow","gallade","audino",
+ "diancie","rayquaza"].includes(name);
+ const isGmax=["charizard","pikachu","eevee","meowth","butterfree","machamp",
+ "gengar","kingler","lapras","eevee","snorlax","garbodor","melmetal",
+ "rillaboom","cinderace","inteleon","corviknight","orbeetle","drednaw",
+ "coalossal","flapple","appletun","sandaconda","toxtricity","centiskorch",
+ "hatterene","grimmsnarl","alcremie","copperajah","duraludon"].includes(name);
+ const isTera=true;
+ let html="";
+ if(isMega)html+="<button class='gold' onclick=\"transform('mega')\">💎 MEGA EVOLUIR</button>";
+ if(isGmax)html+="<button class='red' onclick=\"transform('gigantamax')\">🏔 GIGANTAMAX</button>";
+ if(isGmax)html+="<button class='primary' onclick=\"transform('dynamax')\">🔴 DYNAMAX</button>";
+ html+="<button class='green' onclick=\"transform('tera')\">💠 TERASTALIZAR</button>";
+ $("transformButtons").innerHTML=html;
+}
+async function transform(kind){
+ if(!battle||busy)return;
+ const b=battle;
+ if(b.transformed)return toast("Você já usou uma transformação nesta batalha!");
+ busy=true;
+ b.transformed=true;b.transformType=kind;
+ const img=$("playerImg");
+ img.classList.add("flash");sound(1000);
+ const labels={mega:"Mega Evolução",gigantamax:"Gigantamax",dynamax:"Dynamax",tera:"Terastalização"};
+ log(b.pData.name+" está usando "+labels[kind]+"!");
+ $("battleTimer").textContent=labels[kind].toUpperCase();
+ if(kind==="mega"){
+  const suffix=b.pData.name==="charizard"?"-mega-x":"-mega";
+  try{
+   const f=await(await fetch(API+"/pokemon/"+b.pData.name+suffix)).json();
+   $("playerImg").src=f.sprites.other?.["official-artwork"]?.front_default||f.sprites.front_default;
+  }catch(e){}
+ }
+ if(kind==="gigantamax"){
+  try{
+   const f=await(await fetch(API+"/pokemon/"+b.pData.name+"-gmax")).json();
+   $("playerImg").src=f.sprites.other?.["official-artwork"]?.front_default||f.sprites.front_default;
+  }catch(e){}
+ }
+ if(kind==="tera")log("Uma energia cristalina envolve o Pokémon!");
+ if(kind==="dynamax"||kind==="gigantamax")log("O Pokémon cresceu e ficou gigantesco!");
+ if(kind==="mega")log("O Pokémon alcançou sua Mega Evolução!");
+ b.pMax=Math.floor(b.pMax*1.3);
+ b.pHP=Math.floor(b.pHP*1.3);
+ b.damageBoost=1.5;
+ setTimeout(()=>img.classList.remove("flash"),700);
+ busy=false;
+ updateBattle();
+}
+function log(message){
+ const el=$("battleLog");
+ el.textContent=message;
+}
+function runAway(){
+ if(!battle)return;
+ clearInterval(clock);battle=null;
+ $("battleArea").classList.add("hidden");
+ toast("Você saiu da batalha.");
+}
+function finishBattle(win){
+ clearInterval(clock);
+ if(win){
+  wins++;localStorage.setItem("wins",wins);
+  log("🏆 VITÓRIA! Você derrotou "+battle.trainer.name+"!");
+  sound(1100);
+ }else{
+  log("Você perdeu! Treine sua equipe e tente novamente.");
+ }
+ battle=null;
+ renderProfile();
+ $("mainCommands").innerHTML="<button class='primary' onclick=\"page('battle')\">Voltar aos treinadores</button>";
+ $("transformButtons").innerHTML="";
+}
+renderTrainers();
+loadDex();
+</script>
+</body>
+</html>
